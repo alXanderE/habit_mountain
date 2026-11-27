@@ -70,6 +70,8 @@ class HabitRepository:
         return sum(habit.completed for habit in self.habits)
 
     def toggle(self, habit_id: int) -> None:
+        # The original right-side button both updates the streak/reward and
+        # records whether the habit is completed for the current day.
         for habit in self.habits:
             if habit.habit_id != habit_id:
                 continue
@@ -194,7 +196,15 @@ class MountainPanel(Widget):
 
 class HabitCard(Card):
     def __init__(self, habit: Habit, on_toggle: Callable[[int], None], **kwargs):
-        super().__init__(orientation="horizontal", padding=(dp(14), dp(11)), spacing=dp(12), **kwargs)
+        # Completed habits are rebuilt with reduced opacity after the button is
+        # pressed, making the corresponding row look greyed out
+        super().__init__(
+            orientation="horizontal",
+            padding=(dp(14), dp(11)),
+            spacing=dp(12),
+            opacity=0.56 if habit.completed else 1.0,
+            **kwargs,
+        )
 
         icon = Card(
             orientation="vertical", size_hint=(None, None), size=(dp(42), dp(42)), padding=0,
@@ -214,6 +224,8 @@ class HabitCard(Card):
             color=INK if habit.completed else SNOW,
             font_size=sp(20), size_hint=(None, None), size=(dp(38), dp(38)),
         )
+        # This is the original completion button. Its callback updates the
+        # streak, rewards, completion state, and then refreshes the row UI
         check.bind(on_release=lambda *_: on_toggle(habit.habit_id))
         self.add_widget(check)
 

@@ -1,9 +1,11 @@
 """Habit Mountain - a small, local-first Kivy Android app."""
 
 from dataclasses import dataclass
+from datetime import date, timedelta
 from typing import Callable, Optional
 
 from kivy.app import App
+from kivy.clock import Clock
 from kivy.core.window import Window
 from kivy.graphics import Color, Ellipse, Line, Mesh, Rectangle, RoundedRectangle
 from kivy.metrics import dp, sp
@@ -44,6 +46,7 @@ class Habit:
     reward: int = 10
     streak: int = 0
     completed: bool = False
+    completed_on: Optional[date] = None
     accent: tuple[float, float, float, float] = TEAL
 
     @property
@@ -60,29 +63,53 @@ class HabitRepository:
         self._next_id = 4
         self.coins = 128
         self.habits = [
-            Habit(1, "Drink water", "Daily", reward=12, streak=4, completed=True, accent=color("#59C6DE")),
+            Habit(1, "Drink water", "Daily", reward=12, streak=4, completed=True, completed_on=date.today(), accent=color("#59C6DE")),
             Habit(2, "Read 20 pages", "Daily", reward=15, streak=3, accent=GOLD),
             Habit(3, "Morning run", "Weekly", reward=25, streak=8, accent=color("#CB7FEC")),
         ]
 
     @property
     def completed_today(self) -> int:
+        self._reset_expired_completions()
         return sum(habit.completed for habit in self.habits)
 
+    @staticmethod
+    def _completion_period_days(habit: Habit) -> int:
+        if habit.cadence == "Weekly":
+            return 7
+        if habit.cadence == "Custom":
+            return habit.interval_days or 1
+        return 1
+
+    def _reset_expired_completions(self) -> None:
+        """Re-enable a habit after its daily, weekly, or custom period ends."""
+        today = date.today()
+        for habit in self.habits:
+            if not habit.completed:
+                continue
+            # Older habits may not have a completion date yet. Treat them as
+            # completed today so they remain safely disabled for this period.
+            if habit.completed_on is None:
+                habit.completed_on = today
+                continue
+            period = timedelta(days=self._completion_period_days(habit))
+            if today >= habit.completed_on + period:
+                habit.completed = False
+                habit.completed_on = None
+
     def toggle(self, habit_id: int) -> None:
-        # The original right-side button both updates the streak/reward and
-        # records whether the habit is completed for the current day.
+        # The original right-side button updates the streak/reward and marks
+        # the habit complete for its current schedule period.
+        self._reset_expired_completions()
         for habit in self.habits:
             if habit.habit_id != habit_id:
                 continue
             if habit.completed:
-                self.coins = max(0, self.coins - habit.reward)
-                habit.completed = False
-                habit.streak = max(0, habit.streak - 1)
-            else:
-                self.coins += habit.reward
-                habit.completed = True
-                habit.streak += 1
+                return
+            self.coins += habit.reward
+            habit.completed = True
+            habit.completed_on = date.today()
+            habit.streak += 1
             return
 
     def add(self, name: str, cadence: str, interval_days: Optional[int]) -> None:
@@ -197,7 +224,7 @@ class MountainPanel(Widget):
 class HabitCard(Card):
     def __init__(self, habit: Habit, on_toggle: Callable[[int], None], **kwargs):
         # Completed habits are rebuilt with reduced opacity after the button is
-        # pressed, making the corresponding row look greyed out
+        # pressed, making the corresponding row look greyed out.
         super().__init__(
             orientation="horizontal",
             padding=(dp(14), dp(11)),
@@ -220,12 +247,13 @@ class HabitCard(Card):
 
         check = RoundedButton(
             text="✓" if habit.completed else "›",
-            fill=TEAL if habit.completed else color("#2A3A4A"),
-            color=INK if habit.completed else SNOW,
+            fill=color("#56616B") if habit.completed else color("#2A3A4A"),
+            color=MIST if habit.completed else SNOW,
+            disabled=habit.completed,
             font_size=sp(20), size_hint=(None, None), size=(dp(38), dp(38)),
         )
-        # This is the original completion button. Its callback updates the
-        # streak, rewards, completion state, and then refreshes the row UI
+        # The button becomes disabled after completion and is rebuilt as
+        # enabled when the habit's schedule period expires.
         check.bind(on_release=lambda *_: on_toggle(habit.habit_id))
         self.add_widget(check)
 
@@ -279,7 +307,18 @@ class HabitMountainApp(App):
         self._build_habit_list()
         self._build_add_button()
         self.refresh()
+        # Check once per minute so completed habits can unlock automatically
+        # while the app remains open overnight.
+        Clock.schedule_interval(self._check_for_expired_completions, 60)
         return self.root_layout
+
+    def _check_for_expired_completions(self, _dt):
+        was_completed = [habit.completed for habit in self.repository.habits]
+        self.repository._reset_expired_completions()
+        is_completed = [habit.completed for habit in self.repository.habits]
+
+        if was_completed != is_completed:
+            self.refresh()
 
     def _build_header(self):
         header = BoxLayout(size_hint_y=None, height=dp(70), spacing=dp(12))

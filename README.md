@@ -56,8 +56,10 @@ For a release package, create a signing key, configure release signing in `build
 ## Project structure
 
 - `main.py` contains the Kivy UI, mountain illustration, habit model, and local repository.
+- `habits.json` stores habits, schedules, streaks, completion state, rewards, and colors. The app updates it when habits are added or completed.
+- `coins.json` stores the coin balance.
 - `buildozer.spec` defines how the Python app becomes an Android package.
 - `requirements.txt` defines the desktop Python dependency.
 - `app/` and the Gradle files are the original Kotlin scaffold kept as a reference; Buildozer ignores them when packaging the Python app.
 
-The current repository stores data in memory for fast iteration. The next structural step is persistence using JSON or SQLite, followed by notifications, character cosmetics, and a separate shop screen.
+Habit and coin data are stored locally in JSON files. The next structural step is notifications, character cosmetics, and a separate shop screen.

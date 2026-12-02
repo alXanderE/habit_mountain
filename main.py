@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Callable, Optional
+from pathlib import Path
 
 from kivy.app import App
 from kivy.clock import Clock
@@ -12,12 +13,15 @@ from kivy.metrics import dp, sp
 from kivy.properties import ListProperty, NumericProperty
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
+from kivy.uix.floatlayout import FloatLayout
+from kivy.uix.image import Image
 from kivy.uix.label import Label
 from kivy.uix.popup import Popup
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.spinner import Spinner
 from kivy.uix.textinput import TextInput
 from kivy.uix.widget import Widget
+import json
 
 
 Window.clearcolor = (0.055, 0.094, 0.141, 1)
@@ -28,6 +32,8 @@ def color(hex_value: str, alpha: float = 1.0) -> tuple[float, float, float, floa
     return tuple(int(value[index : index + 2], 16) / 255 for index in (0, 2, 4)) + (alpha,)
 
 
+
+
 INK = color("#0E1824")
 INK_SOFT = color("#172536")
 SNOW = color("#F7F5EF")
@@ -35,6 +41,7 @@ MIST = color("#A8B7C6")
 TEAL = color("#55C6A9")
 GOLD = color("#F1B45B")
 SKY = color("#233A4B")
+MOUNTAIN_LOGO = str(Path(__file__).with_name("habit_mountain.png"))
 
 
 @dataclass
@@ -57,16 +64,15 @@ class Habit:
 
 
 class HabitRepository:
-    """Small in-memory data layer; replace with SQLite/JSON persistence later."""
+    """Local JSON-backed habit data layer."""
+
+    HABITS_FILE = Path(__file__).with_name("habits.json")
 
     def __init__(self) -> None:
-        self._next_id = 4
-        self.coins = 128
-        self.habits = [
-            Habit(1, "Drink water", "Daily", reward=12, streak=4, completed=True, completed_on=date.today(), accent=color("#59C6DE")),
-            Habit(2, "Read 20 pages", "Daily", reward=15, streak=3, accent=GOLD),
-            Habit(3, "Morning run", "Weekly", reward=25, streak=8, accent=color("#CB7FEC")),
-        ]
+        self.coins = self.load_coins()
+        self.habits = self.load_habits()
+        self._next_id = max((habit.habit_id for habit in self.habits), default=0) + 1
+        self._reset_expired_completions()
 
     @property
     def completed_today(self) -> int:
@@ -84,6 +90,7 @@ class HabitRepository:
     def _reset_expired_completions(self) -> None:
         """Re-enable a habit after its daily, weekly, or custom period ends."""
         today = date.today()
+        changed = False
         for habit in self.habits:
             if not habit.completed:
                 continue
@@ -91,11 +98,15 @@ class HabitRepository:
             # completed today so they remain safely disabled for this period.
             if habit.completed_on is None:
                 habit.completed_on = today
+                changed = True
                 continue
             period = timedelta(days=self._completion_period_days(habit))
             if today >= habit.completed_on + period:
                 habit.completed = False
                 habit.completed_on = None
+                changed = True
+        if changed:
+            self.save_habits()
 
     def toggle(self, habit_id: int) -> None:
         # The original right-side button updates the streak/reward and marks
@@ -107,9 +118,11 @@ class HabitRepository:
             if habit.completed:
                 return
             self.coins += habit.reward
+            self.save_coins(self.coins)
             habit.completed = True
             habit.completed_on = date.today()
             habit.streak += 1
+            self.save_habits()
             return
 
     def add(self, name: str, cadence: str, interval_days: Optional[int]) -> None:
@@ -123,6 +136,66 @@ class HabitRepository:
             )
         )
         self._next_id += 1
+        self.save_habits()
+
+    def save_habits(self) -> None:
+        data = [
+            {
+                "habit_id": habit.habit_id,
+                "name": habit.name,
+                "cadence": habit.cadence,
+                "interval_days": habit.interval_days,
+                "reward": habit.reward,
+                "streak": habit.streak,
+                "completed": habit.completed,
+                "completed_on": habit.completed_on.isoformat() if habit.completed_on else None,
+                "accent": list(habit.accent),
+            }
+            for habit in self.habits
+        ]
+        self.HABITS_FILE.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    def load_habits(self) -> list[Habit]:
+        try:
+            data = json.loads(self.HABITS_FILE.read_text(encoding="utf-8"))
+            habits = [
+                Habit(
+                    habit_id=int(item["habit_id"]),
+                    name=str(item["name"]),
+                    cadence=str(item["cadence"]),
+                    interval_days=item.get("interval_days"),
+                    reward=int(item.get("reward", 10)),
+                    streak=int(item.get("streak", 0)),
+                    completed=bool(item.get("completed", False)),
+                    completed_on=date.fromisoformat(item["completed_on"]) if item.get("completed_on") else None,
+                    accent=tuple(item.get("accent", TEAL)),
+                )
+                for item in data
+            ]
+            return habits
+        except FileNotFoundError:
+            habits = [
+                Habit(1, "Drink water", "Daily", reward=12, streak=4, completed=True, completed_on=date.today(), accent=color("#59C6DE")),
+                Habit(2, "Read 20 pages", "Daily", reward=15, streak=3, accent=GOLD),
+                Habit(3, "Morning run", "Weekly", reward=25, streak=8, accent=color("#CB7FEC")),
+            ]
+            self.habits = habits
+            self.save_habits()
+            return habits
+
+
+    def save_coins(self, amount, filename="coins.json"):
+        with open(filename, "w") as f:
+            json.dump({"coins": amount}, f)
+
+
+    def load_coins(self, filename="coins.json"):
+        try:
+            with open(filename, "r") as f:
+                data = json.load(f)
+                return data["coins"]
+        except FileNotFoundError:
+            return 0
 
 
 class Card(BoxLayout):
@@ -172,30 +245,32 @@ class MountainPanel(Widget):
         self.canvas.clear()
         x, y, width, height = self.x, self.y, self.width, self.height
         p = min(1.0, max(0.0, self.progress))
+        scene_height = height * 0.58
+        scene_y = y + height - scene_height
         with self.canvas:
             Color(*SKY)
             Rectangle(pos=(x, y), size=(width, height))
             Color(*color("#F1B45B", 0.18))
-            Ellipse(pos=(x + width * 0.70, y + height * 0.57), size=(dp(70), dp(70)))
+            Ellipse(pos=(x + width * 0.70, y + height * 0.62), size=(dp(70), dp(70)))
             Color(*color("#263F4E"))
-            self._mountain_mesh(self._mountain_points(x, y, width, height, 0.82, 0.02))
+            self._mountain_mesh(self._mountain_points(x, scene_y, width, scene_height, 0.82, 0.02))
             Color(*color("#1C3241"))
-            self._mountain_mesh(self._mountain_points(x, y, width, height, 0.69, 0.14))
+            self._mountain_mesh(self._mountain_points(x, scene_y, width, scene_height, 0.69, 0.14))
             Color(*color("#122733"))
-            self._mountain_mesh(self._mountain_points(x, y, width, height, 0.59, 0.23))
+            self._mountain_mesh(self._mountain_points(x, scene_y, width, scene_height, 0.59, 0.23))
 
             trail = [
-                x + width * 0.14, y + height * 0.12,
-                x + width * 0.34, y + height * 0.27,
-                x + width * 0.44, y + height * 0.40,
-                x + width * 0.57, y + height * 0.56,
-                x + width * 0.74, y + height * 0.75,
+                x + width * 0.14, scene_y + scene_height * 0.12,
+                x + width * 0.34, scene_y + scene_height * 0.27,
+                x + width * 0.44, scene_y + scene_height * 0.40,
+                x + width * 0.57, scene_y + scene_height * 0.56,
+                x + width * 0.74, scene_y + scene_height * 0.75,
             ]
             Color(*color("#F1B45B", 0.48))
             Line(points=trail, width=dp(2.2))
 
             marker_x = x + width * (0.14 + p * 0.60)
-            marker_y = y + height * (0.14 + p * 0.61)
+            marker_y = scene_y + scene_height * (0.14 + p * 0.61)
             Color(*TEAL)
             Ellipse(pos=(marker_x - dp(10), marker_y - dp(10)), size=(dp(20), dp(20)))
             Color(*SNOW)
@@ -237,7 +312,7 @@ class HabitCard(Card):
             orientation="vertical", size_hint=(None, None), size=(dp(42), dp(42)), padding=0,
             background=habit.accent[:3] + (0.18,),
         )
-        icon.add_widget(Label(text="◆", color=habit.accent, font_size=sp(15), bold=True))
+        icon.add_widget(Image(source=MOUNTAIN_LOGO, fit_mode="contain"))
         self.add_widget(icon)
 
         copy = BoxLayout(orientation="vertical", spacing=dp(1))
@@ -245,17 +320,18 @@ class HabitCard(Card):
         copy.add_widget(Label(text=f"{habit.schedule_label}  ·  {habit.streak} day streak", color=habit.accent, font_size=sp(12), halign="left"))
         self.add_widget(copy)
 
+        check_container = FloatLayout(size_hint=(None, None), size=(dp(38), dp(38)))
         check = RoundedButton(
-            text="✓" if habit.completed else "›",
+            text="",
             fill=color("#56616B") if habit.completed else color("#2A3A4A"),
             color=MIST if habit.completed else SNOW,
             disabled=habit.completed,
-            font_size=sp(20), size_hint=(None, None), size=(dp(38), dp(38)),
+            size_hint=(1, 1),
         )
-        # The button becomes disabled after completion and is rebuilt as
-        # enabled when the habit's schedule period expires.
         check.bind(on_release=lambda *_: on_toggle(habit.habit_id))
-        self.add_widget(check)
+        check_container.add_widget(check)
+        check_container.add_widget(Image(source=MOUNTAIN_LOGO, size_hint=(None, None), size=(dp(24), dp(24)), pos_hint={"center_x": 0.5, "center_y": 0.5}, fit_mode="contain"))
+        self.add_widget(check_container)
 
 
 class AddHabitPopup(Popup):
@@ -335,10 +411,12 @@ class HabitMountainApp(App):
 
     def _build_mountain(self):
         mountain_card = Card(orientation="vertical", padding=0, spacing=0, size_hint_y=None, height=dp(284), background=INK_SOFT)
-        overlay = Widget()
-        self.mountain = MountainPanel()
+        # FloatLayout sizes both children to the card and keeps the illustration
+        # and its labels layered over it instead of stranded at the window origin.
+        overlay = FloatLayout(size_hint=(1, 1), pos_hint={"x": 0, "y": 0})
+        self.mountain = MountainPanel(size_hint=(1, 1), pos_hint={"x": 0, "y": 0})
         overlay.add_widget(self.mountain)
-        labels = BoxLayout(orientation="vertical", padding=(dp(18), dp(16)), size_hint=(1, 1))
+        labels = BoxLayout(orientation="vertical", padding=(dp(18), dp(16)), size_hint=(1, 1), pos_hint={"x": 0, "y": 0})
         labels.add_widget(Label(text="BASE CAMP", color=GOLD, font_size=sp(11), bold=True, halign="left", valign="top"))
         labels.add_widget(Label(text="Summit trail", color=SNOW, font_size=sp(22), bold=True, halign="left", valign="top"))
         labels.add_widget(Label(text="Level 1", color=MIST, font_size=sp(13), halign="left", valign="top"))

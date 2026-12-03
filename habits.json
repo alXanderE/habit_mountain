@@ -6,8 +6,8 @@
     "interval_days": null,
     "reward": 12,
     "streak": 4,
-    "completed": true,
-    "completed_on": "2026-12-01",
+    "completed": false,
+    "completed_on": null,
     "accent": [
       0.349,
       0.776,
@@ -22,8 +22,8 @@
     "interval_days": null,
     "reward": 15,
     "streak": 4,
-    "completed": true,
-    "completed_on": "2026-12-01",
+    "completed": false,
+    "completed_on": null,
     "accent": [
       0.945,
       0.706,
@@ -38,7 +38,7 @@
     "interval_days": null,
     "reward": 25,
     "streak": 9,
-    "completed": true,
+    "completed": false,
     "completed_on": "2026-12-01",
     "accent": [
       0.796,
@@ -54,8 +54,8 @@
     "interval_days": null,
     "reward": 10,
     "streak": 1,
-    "completed": true,
-    "completed_on": "2026-12-01",
+    "completed": false,
+    "completed_on": null,
     "accent": [
       0.3333333333333333,
       0.7764705882352941,

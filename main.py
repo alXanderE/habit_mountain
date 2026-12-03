@@ -308,25 +308,31 @@ class HabitCard(Card):
             **kwargs,
         )
 
-        icon = Card(
-            orientation="vertical", size_hint=(None, None), size=(dp(42), dp(42)), padding=0,
-            background=habit.accent[:3] + (0.18,),
+        # Let the habit text expand so the completion control stays at the
+        # far right of the row.
+        copy = BoxLayout(
+            orientation="vertical",
+            spacing=dp(1),
+            size_hint_x=1,
         )
-        icon.add_widget(Image(source=MOUNTAIN_LOGO, fit_mode="contain"))
-        self.add_widget(icon)
-
-        copy = BoxLayout(orientation="vertical", spacing=dp(1))
         copy.add_widget(Label(text=habit.name, color=SNOW, font_size=sp(16), bold=True, halign="left"))
         copy.add_widget(Label(text=f"{habit.schedule_label}  ·  {habit.streak} day streak", color=habit.accent, font_size=sp(12), halign="left"))
         self.add_widget(copy)
 
-        check_container = FloatLayout(size_hint=(None, None), size=(dp(38), dp(38)))
+        # Keep the completion button on the far right and centered vertically
+        # within the habit row.
+        check_container = FloatLayout(
+            size_hint=(None, 1),
+            width=dp(38),
+        )
         check = RoundedButton(
             text="",
             fill=color("#56616B") if habit.completed else color("#2A3A4A"),
             color=MIST if habit.completed else SNOW,
             disabled=habit.completed,
-            size_hint=(1, 1),
+            size_hint=(None, None),
+            size=(dp(38), dp(38)),
+            pos_hint={"center_x": 0.5, "center_y": 0.5},
         )
         check.bind(on_release=lambda *_: on_toggle(habit.habit_id))
         check_container.add_widget(check)

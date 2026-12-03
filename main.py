@@ -156,6 +156,11 @@ class HabitRepository:
         self._next_id += 1
         self.save_habits()
 
+    def delete(self, habit_id: int) -> None:
+        """Remove a habit for good. Coins already earned from it are kept."""
+        self.habits = [habit for habit in self.habits if habit.habit_id != habit_id]
+        self.save_habits()
+
     def save_habits(self) -> None:
         data = [
             {
@@ -261,6 +266,26 @@ class RoundedButton(Button):
         self._fill_color.rgba = self.pressed_fill if self.state == "down" else self.fill
 
 
+class DeleteButton(RoundedButton):
+    """Round-cornered button with an X drawn on it (drawn, so it needs no font glyph)."""
+
+    def __init__(self, **kwargs):
+        kwargs.setdefault("fill", color("#2A3A4A"))
+        kwargs.setdefault("pressed_fill", color("#7A3B3B"))
+        super().__init__(**kwargs)
+        with self.canvas.after:
+            Color(*MIST)
+            self._stroke_a = Line(points=[0, 0, 0, 0], width=dp(1.8), cap="round")
+            self._stroke_b = Line(points=[0, 0, 0, 0], width=dp(1.8), cap="round")
+        self.bind(pos=self._sync_icon, size=self._sync_icon)
+        self._sync_icon()
+
+    def _sync_icon(self, *_args):
+        cx, cy, r = self.x + self.width / 2, self.y + self.height / 2, dp(6)
+        self._stroke_a.points = [cx - r, cy - r, cx + r, cy + r]
+        self._stroke_b.points = [cx - r, cy + r, cx + r, cy - r]
+
+
 class CoinIcon(Widget):
     """A small gold coin drawn with shapes, so it never depends on a font having the glyph."""
 
@@ -271,7 +296,7 @@ class CoinIcon(Widget):
     def _redraw(self, *_args):
         self.canvas.clear()
         diameter = min(self.width, self.height)
-        cx, cy = self.center_x, self.center_y
+        cx, cy = self.x + self.width / 2, self.y + self.height / 2
         with self.canvas:
             Color(*GOLD)
             Ellipse(pos=(cx - diameter / 2, cy - diameter / 2), size=(diameter, diameter))
@@ -384,7 +409,7 @@ class MountainPanel(Widget):
 
 
 class HabitCard(Card):
-    def __init__(self, habit: Habit, on_toggle: Callable[[int], None], **kwargs):
+    def __init__(self, habit: Habit, on_toggle: Callable[[int], None], on_delete: Callable[[int], None], **kwargs):
         # Completed habits are rebuilt with reduced opacity after the button is
         # pressed, making the corresponding row look greyed out.
         super().__init__(
@@ -405,9 +430,13 @@ class HabitCard(Card):
         copy.add_widget(Label(text=habit.name, color=SNOW, font_size=sp(16), bold=True, halign="center"))
         copy.add_widget(Label(text=f"{habit.schedule_label}  ·  {habit.streak} day streak", color=habit.accent, font_size=sp(12), halign="center"))
 
-        # An empty spacer the same width as the completion button on the right, so the
-        # habit text is centred in the middle of the card (and lines up with the title).
-        self.add_widget(Widget(size_hint=(None, 1), width=dp(38)))
+        # Delete button on the left, the same width as the completion button on the right,
+        # so the habit text stays centred in the middle of the card.
+        delete_container = FloatLayout(size_hint=(None, 1), width=dp(38))
+        delete = DeleteButton(size_hint=(None, None), size=(dp(38), dp(38)), pos_hint={"center_x": 0.5, "center_y": 0.5})
+        delete.bind(on_release=lambda *_: on_delete(habit.habit_id))
+        delete_container.add_widget(delete)
+        self.add_widget(delete_container)
         self.add_widget(copy)
 
         # Keep the completion button on the far right and centered vertically
@@ -467,6 +496,33 @@ class AddHabitPopup(Popup):
         if name and (cadence != "Custom" or interval > 0):
             self.on_add_callback(name, cadence, interval if cadence == "Custom" else None)
             self.dismiss()
+
+
+class ConfirmDeletePopup(Popup):
+    def __init__(self, habit_name: str, on_confirm: Callable[[], None], **kwargs):
+        super().__init__(title="Delete habit?", size_hint=(0.92, 0.4), separator_color=color("#D05C5C"), **kwargs)
+        self.on_confirm_callback = on_confirm
+        content = BoxLayout(orientation="vertical", padding=dp(18), spacing=dp(12))
+        message = Label(
+            text=f'Remove "{habit_name}" from your trail?\nCoins you already earned are kept.',
+            color=MIST, font_size=sp(14), halign="center", valign="middle",
+        )
+        message.bind(size=lambda lbl, size: setattr(lbl, "text_size", size))
+        content.add_widget(message)
+
+        buttons = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(10))
+        cancel = RoundedButton(text="Cancel", fill=color("#2A3A4A"), color=SNOW)
+        cancel.bind(on_release=self.dismiss)
+        confirm = RoundedButton(text="Delete", fill=color("#D05C5C"), pressed_fill=color("#A94545"), color=SNOW)
+        confirm.bind(on_release=self._confirm)
+        buttons.add_widget(cancel)
+        buttons.add_widget(confirm)
+        content.add_widget(buttons)
+        self.content = content
+
+    def _confirm(self, *_args):
+        self.dismiss()
+        self.on_confirm_callback()
 
 
 class HabitMountainApp(App):
@@ -555,7 +611,7 @@ class HabitMountainApp(App):
 
     def _build_habit_list(self):
         heading = BoxLayout(size_hint_y=None, height=dp(34))
-        heading.add_widget(Label(text="Today's Climb", color=SNOW, font_size=sp(20), bold=True, halign="left"))
+        heading.add_widget(Label(text="Today's climb", color=SNOW, font_size=sp(20), bold=True, halign="left"))
         self.complete_label = Label(text="0/0 complete", color=TEAL, font_size=sp(12), halign="right", valign="middle")
         heading.add_widget(self.complete_label)
         self.root_layout.add_widget(heading)
@@ -591,6 +647,16 @@ class HabitMountainApp(App):
         self.repository.add(name, cadence, interval_days)
         self.refresh()
 
+    def _request_delete(self, habit_id: int):
+        habit = next((h for h in self.repository.habits if h.habit_id == habit_id), None)
+        if habit is None:
+            return
+        ConfirmDeletePopup(habit.name, on_confirm=lambda: self._delete_habit(habit_id)).open()
+
+    def _delete_habit(self, habit_id: int):
+        self.repository.delete(habit_id)
+        self.refresh()  # recounts progress, resets the mountain, and rebuilds the list
+
     def _toggle_habit(self, habit_id: int):
         self.repository.toggle(habit_id)
         self.refresh()
@@ -606,8 +672,10 @@ class HabitMountainApp(App):
         self.meters_label.text = f"{completed * 10} m climbed"
         self.mountain.progress = progress
         self.habit_list.clear_widgets()
+        if not self.repository.habits:
+            self.habit_list.add_widget(Label(text="No Habits Yet. Tap Add Habit to Start Your Climb.", color=MIST, font_size=sp(13), size_hint_y=None, height=dp(60)))
         for habit in self.repository.habits:
-            self.habit_list.add_widget(HabitCard(habit, self._toggle_habit, size_hint_y=None, height=dp(66)))
+            self.habit_list.add_widget(HabitCard(habit, self._toggle_habit, self._request_delete, size_hint_y=None, height=dp(66)))
 
 
 if __name__ == "__main__":

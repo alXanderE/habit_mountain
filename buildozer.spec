@@ -4,7 +4,7 @@ package.name = habitmountain
 package.domain = org.habitmountain
 source.dir = .
 source.include_exts = py,png,jpg,kv,atlas,json
-source.exclude_dirs = .git,app,.idea,.gradle,bin,.buildozer
+source.exclude_dirs = .git,app,.idea,.gradle,bin,.buildozer,data
 version = 0.1
 requirements = python3,kivy==2.3.2
 orientation = portrait

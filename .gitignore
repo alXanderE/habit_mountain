@@ -13,5 +13,11 @@ Thumbs.db
 # Kivy / Buildozer
 .buildozer/
 bin/
+
+# Python
+.venv/
 __pycache__/
 *.pyc
+
+# Habit Mountain local data (created on first run)
+data/

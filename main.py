@@ -80,6 +80,21 @@ class Habit:
             return f"Every {self.interval_days or 1} days"
         return self.cadence
 
+    # Uses one date for both the habit card and the completion button's unlock.
+    @property
+    def next_check_in_on(self) -> Optional[date]:
+        if not self.completed or self.completed_on is None:
+            return None
+
+        if self.cadence == "Weekly":
+            days = 7
+        elif self.cadence == "Custom":
+            days = self.interval_days or 1
+        else:
+            days = 1
+
+        return self.completed_on + timedelta(days=days)
+
 
 class HabitRepository:
     """Local JSON-backed habit data layer."""
@@ -97,32 +112,25 @@ class HabitRepository:
         self._reset_expired_completions()
         return sum(habit.completed for habit in self.habits)
 
-    @staticmethod
-    def _completion_period_days(habit: Habit) -> int:
-        if habit.cadence == "Weekly":
-            return 7
-        if habit.cadence == "Custom":
-            return habit.interval_days or 1
-        return 1
-
     def _reset_expired_completions(self) -> None:
-        """Re-enable a habit after its daily, weekly, or custom period ends."""
+        """Re-enable habits when their next check-in date arrives."""
         today = date.today()
         changed = False
+
         for habit in self.habits:
             if not habit.completed:
                 continue
-            # Older habits may not have a completion date yet. Treat them as
-            # completed today so they remain safely disabled for this period.
-            if habit.completed_on is None:
+
+            # Uses the date shown on the card to decide when to re-enable the habit.
+            next_check_in = habit.next_check_in_on
+            if next_check_in is None:
                 habit.completed_on = today
                 changed = True
-                continue
-            period = timedelta(days=self._completion_period_days(habit))
-            if today >= habit.completed_on + period:
+            elif today >= next_check_in:
                 habit.completed = False
                 habit.completed_on = None
                 changed = True
+
         if changed:
             self.save_habits()
 
@@ -429,6 +437,13 @@ class HabitCard(Card):
         )
         copy.add_widget(Label(text=habit.name, color=SNOW, font_size=sp(16), bold=True, halign="center"))
         copy.add_widget(Label(text=f"{habit.schedule_label}  ·  {habit.streak} day streak", color=habit.accent, font_size=sp(12), halign="center"))
+        
+        # Shows whether the habit is ready or when its next check-in opens.
+        next_check_in = habit.next_check_in_on
+        status = "Ready to check in"
+        if next_check_in is not None:
+            status = f"Next check-in {next_check_in:%b} {next_check_in.day}, {next_check_in.year}"
+        copy.add_widget(Label(text=status, color=MIST, font_size=sp(11)))
 
         # Delete button on the left, the same width as the completion button on the right,
         # so the habit text stays centred in the middle of the card.
@@ -533,6 +548,12 @@ class HabitMountainApp(App):
         self.root_layout = BoxLayout(orientation="vertical", padding=(dp(20), dp(10), dp(20), dp(12)), spacing=dp(12))
         self._build_header()
         self._build_mountain()
+
+        # Restores the trail progress label two seconds after showing a reward.
+        self._clear_feedback_event = Clock.create_trigger(
+            self._clear_completion_feedback, 2.0
+        )
+
         self._build_habit_list()
         self._build_add_button()
         self.refresh()
@@ -658,8 +679,21 @@ class HabitMountainApp(App):
         self.refresh()  # recounts progress, resets the mountain, and rebuilds the list
 
     def _toggle_habit(self, habit_id: int):
+        previous_coins = self.repository.coins
         self.repository.toggle(habit_id)
         self.refresh()
+
+        # Uses the actual change in balance so repeat clicks show no new reward.
+        coins_earned = self.repository.coins - previous_coins
+        if coins_earned > 0:
+            
+            # Restarts the timer so the latest reward gets two full seconds.   
+            self._clear_feedback_event.cancel()
+            self.progress_label.text = f"+{coins_earned} coins"
+            self._clear_feedback_event()
+
+    def _clear_completion_feedback(self, _dt):
+        self.progress_label.text = "Trail progress"
 
     def refresh(self):
         if not hasattr(self, "habit_list"):
@@ -675,7 +709,9 @@ class HabitMountainApp(App):
         if not self.repository.habits:
             self.habit_list.add_widget(Label(text="No Habits Yet. Tap Add Habit to Start Your Climb.", color=MIST, font_size=sp(13), size_hint_y=None, height=dp(60)))
         for habit in self.repository.habits:
-            self.habit_list.add_widget(HabitCard(habit, self._toggle_habit, self._request_delete, size_hint_y=None, height=dp(66)))
+            
+            # Gives the check-in status room below the schedule and streak.
+            self.habit_list.add_widget(HabitCard(habit, self._toggle_habit, self._request_delete, size_hint_y=None, height=dp(84)))
 
 
 if __name__ == "__main__":

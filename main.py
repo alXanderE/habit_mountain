@@ -5,10 +5,11 @@ from datetime import date, timedelta
 from typing import Callable, Optional
 from pathlib import Path
 
+from kivy.animation import Animation
 from kivy.app import App
 from kivy.clock import Clock
 from kivy.core.window import Window
-from kivy.graphics import Color, Ellipse, Line, Mesh, Rectangle, RoundedRectangle
+from kivy.graphics import Color, Ellipse, Line, Mesh, Rectangle, RoundedRectangle, ScissorPop, ScissorPush, Triangle
 from kivy.metrics import dp, sp
 from kivy.properties import ListProperty, NumericProperty
 from kivy.uix.boxlayout import BoxLayout
@@ -22,6 +23,7 @@ from kivy.uix.spinner import Spinner
 from kivy.uix.textinput import TextInput
 from kivy.uix.widget import Widget
 import json
+import math
 
 
 Window.clearcolor = (0.055, 0.094, 0.141, 1)
@@ -41,6 +43,22 @@ MIST = color("#A8B7C6")
 TEAL = color("#55C6A9")
 GOLD = color("#F1B45B")
 SKY = color("#233A4B")
+# Size of the "H A B I T   M O U N T A I N" title at the top of the screen.
+TITLE_FONT_SIZE = sp(16)
+# Labels shown at the top of the mountain card, by how high the climber is:
+# (small gold caption, big title). Zone 0 = base camp, 1 = on the trail, 2 = summit.
+ZONES = [
+    ("BASE CAMP", "Habit Summit"),
+    ("MOUNTAIN TRAIL", "Habit Path"),
+    ("MOUNTAIN PEAK", "Habit Peak"),
+]
+BASE_CAMP_UNTIL = 0.05   # climber at or below this fraction of the trail is still at base camp
+PEAK_FROM = 0.999        # climber at or above this fraction has reached the peak
+# Colour of the frame around the mountain scene (darker = scene stands out more).
+MOUNTAIN_FRAME = color("#0C1621")
+# On the very first run (no habits.json yet), add the three sample habits?
+# Set to False to start with an empty list, which is handy for testing.
+SEED_SAMPLE_HABITS = True
 MOUNTAIN_LOGO = str(Path(__file__).with_name("habit_mountain.png"))
 
 
@@ -157,7 +175,10 @@ class HabitRepository:
 
     def load_habits(self) -> list[Habit]:
         try:
-            data = json.loads(self.HABITS_FILE.read_text(encoding="utf-8"))
+            text = self.HABITS_FILE.read_text(encoding="utf-8")
+            if not text.strip():  # an emptied file means "no habits", not an error
+                return []
+            data = json.loads(text)
             habits = [
                 Habit(
                     habit_id=int(item["habit_id"]),
@@ -174,6 +195,10 @@ class HabitRepository:
             ]
             return habits
         except FileNotFoundError:
+            if not SEED_SAMPLE_HABITS:
+                self.habits = []
+                self.save_habits()
+                return []
             habits = [
                 Habit(1, "Drink water", "Daily", reward=12, streak=4, completed=True, completed_on=date.today(), accent=color("#59C6DE")),
                 Habit(2, "Read 20 pages", "Daily", reward=15, streak=3, accent=GOLD),
@@ -192,8 +217,10 @@ class HabitRepository:
     def load_coins(self, filename="coins.json"):
         try:
             with open(filename, "r") as f:
-                data = json.load(f)
-                return data["coins"]
+                text = f.read()
+            if not text.strip():  # an emptied file means "no coins yet", not an error
+                return 0
+            return json.loads(text).get("coins", 0)
         except FileNotFoundError:
             return 0
 
@@ -234,66 +261,126 @@ class RoundedButton(Button):
         self._fill_color.rgba = self.pressed_fill if self.state == "down" else self.fill
 
 
-class MountainPanel(Widget):
-    progress = NumericProperty(0.0)
+class CoinIcon(Widget):
+    """A small gold coin drawn with shapes, so it never depends on a font having the glyph."""
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        self.bind(pos=self.redraw, size=self.redraw, progress=self.redraw)
+        self.bind(pos=self._redraw, size=self._redraw)
+
+    def _redraw(self, *_args):
+        self.canvas.clear()
+        diameter = min(self.width, self.height)
+        cx, cy = self.center_x, self.center_y
+        with self.canvas:
+            Color(*GOLD)
+            Ellipse(pos=(cx - diameter / 2, cy - diameter / 2), size=(diameter, diameter))
+            Color(*color("#C98A2B"))
+            Line(circle=(cx, cy, diameter * 0.32), width=dp(1.2))
+
+
+class MountainPanel(Widget):
+    """A camera that follows the climber up one tall mountain.
+
+    `progress` (0-1) is the real value; `shown` eases toward it so each completed
+    habit animates the climber further up the trail. At 1.0 the climber is on the summit.
+    """
+    progress = NumericProperty(0.0)
+    shown = NumericProperty(0.0)
+
+    WORLD_SCALE = 3.0     # the mountain is this many panel-heights tall
+    CAMERA_FOCUS = 0.35   # how far up the panel the climber sits while the camera follows
+
+    # (colour, parallax speed, ridge profile). A profile is (x fraction, height fraction of the world).
+    LAYERS = [
+        ("#263F4E", 0.35, [(0, .14), (.20, .24), (.38, .30), (.60, .22), (.80, .28), (1, .18)]),
+        ("#1C3241", 0.65, [(0, .22), (.18, .34), (.35, .26), (.62, .42), (.85, .30), (1, .24)]),
+        ("#122733", 1.00, [(0, .10), (.15, .25), (.30, .50), (.42, .68), (.55, .85), (.66, .66), (.80, .42), (.92, .22), (1, .14)]),
+    ]
+    # Switchbacks up the front ridge, base camp first, summit last (same coordinates as the profiles).
+    TRAIL = [(.20, .06), (.55, .14), (.30, .24), (.62, .34), (.42, .46), (.60, .56), (.52, .68), (.55, .82)]
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.bind(pos=self.redraw, size=self.redraw, shown=self.redraw)
+        self.bind(progress=self._animate_to_progress)
+
+    def _animate_to_progress(self, _instance, value):
+        Animation.cancel_all(self, "shown")
+        Animation(shown=min(1.0, max(0.0, value)), duration=0.9, t="out_cubic").start(self)
+
+    @staticmethod
+    def _walked(points, t):
+        """The trail points up to fraction t of its length, ending exactly at the climber."""
+        lengths = [math.dist(a, b) for a, b in zip(points, points[1:])]
+        remaining = t * sum(lengths)
+        walked = [points[0]]
+        for (a, b), seg in zip(zip(points, points[1:]), lengths):
+            if remaining >= seg:
+                walked.append(b)
+                remaining -= seg
+            else:
+                f = remaining / seg if seg else 0
+                walked.append((a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f))
+                break
+        return walked
 
     def redraw(self, *_args):
         self.canvas.clear()
         x, y, width, height = self.x, self.y, self.width, self.height
-        p = min(1.0, max(0.0, self.progress))
-        scene_height = height * 0.58
-        scene_y = y + height - scene_height
+        if width <= 0 or height <= 0:
+            return
+        t = min(1.0, max(0.0, self.shown))
+        world_h = height * self.WORLD_SCALE
+
+        trail = [(x + width * fx, y + world_h * fy) for fx, fy in self.TRAIL]
+        walked = self._walked(trail, t)
+        # Camera follows the climber, but never scrolls past the bottom or the top of the mountain.
+        camera = min(max(walked[-1][1] - y - height * self.CAMERA_FOCUS, 0), world_h - height)
+
+        def flat(points):
+            return [c for px, py in points for c in (px, py - camera)]
+
+        sun = dp(44)
         with self.canvas:
+            ScissorPush(x=int(x), y=int(y), width=int(width), height=int(height))
             Color(*SKY)
             Rectangle(pos=(x, y), size=(width, height))
+            # The sun stays put in the sky, so it is hidden behind the mountain until you climb above it.
             Color(*color("#F1B45B", 0.18))
-            Ellipse(pos=(x + width * 0.70, y + height * 0.62), size=(dp(70), dp(70)))
-            Color(*color("#263F4E"))
-            self._mountain_mesh(self._mountain_points(x, scene_y, width, scene_height, 0.82, 0.02))
-            Color(*color("#1C3241"))
-            self._mountain_mesh(self._mountain_points(x, scene_y, width, scene_height, 0.69, 0.14))
-            Color(*color("#122733"))
-            self._mountain_mesh(self._mountain_points(x, scene_y, width, scene_height, 0.59, 0.23))
+            Ellipse(pos=(x + width * 0.78 - sun / 2, y + height - sun - dp(10)), size=(sun, sun))
 
-            trail = [
-                x + width * 0.14, scene_y + scene_height * 0.12,
-                x + width * 0.34, scene_y + scene_height * 0.27,
-                x + width * 0.44, scene_y + scene_height * 0.40,
-                x + width * 0.57, scene_y + scene_height * 0.56,
-                x + width * 0.74, scene_y + scene_height * 0.75,
-            ]
-            Color(*color("#F1B45B", 0.48))
-            Line(points=trail, width=dp(2.2))
+            for hex_color, parallax, profile in self.LAYERS:
+                Color(*color(hex_color))
+                self._ridge_mesh(x, y, width, world_h, camera * parallax, profile)
 
-            marker_x = x + width * (0.14 + p * 0.60)
-            marker_y = scene_y + scene_height * (0.14 + p * 0.61)
+            Color(*color("#F1B45B", 0.28))
+            Line(points=flat(trail), width=dp(1.6), dash_length=dp(6), dash_offset=dp(5))
+            if len(walked) > 1:
+                Color(*color("#F1B45B", 0.9))
+                Line(points=flat(walked), width=dp(2.6), joint="round", cap="round")
+
+            marker_x, marker_y = walked[-1][0], walked[-1][1] - camera
+            if t >= 0.999:  # summit flag
+                Color(*SNOW)
+                Line(points=[marker_x, marker_y + dp(8), marker_x, marker_y + dp(34)], width=dp(1.6))
+                Color(*GOLD)
+                Triangle(points=[marker_x, marker_y + dp(34), marker_x, marker_y + dp(22), marker_x + dp(16), marker_y + dp(28)])
             Color(*TEAL)
-            Ellipse(pos=(marker_x - dp(10), marker_y - dp(10)), size=(dp(20), dp(20)))
+            Ellipse(pos=(marker_x - dp(9), marker_y - dp(9)), size=(dp(18), dp(18)))
             Color(*SNOW)
-            Ellipse(pos=(marker_x - dp(4), marker_y - dp(5)), size=(dp(8), dp(8)))
-            Color(*TEAL)
-            Line(points=[marker_x, marker_y - dp(10), marker_x, marker_y - dp(23)], width=dp(2.4))
+            Ellipse(pos=(marker_x - dp(4), marker_y - dp(4)), size=(dp(8), dp(8)))
+            ScissorPop()
 
     @staticmethod
-    def _mountain_mesh(points):
+    def _ridge_mesh(x, y, width, world_h, offset, profile):
+        """Fill from the panel bottom up to a ridge line, as vertical strips."""
         vertices = []
-        for index in range(0, len(points), 2):
-            vertices.extend((points[index], points[index + 1], 0, 0))
-        return Mesh(vertices=vertices, indices=list(range(len(vertices) // 4)), mode="triangle_fan")
-
-    @staticmethod
-    def _mountain_points(x, y, width, height, peak_height, left_offset):
-        return [
-            x, y, x + width * left_offset, y + height * 0.17,
-            x + width * 0.45, y + height * peak_height,
-            x + width * 0.62, y + height * 0.33,
-            x + width * 0.86, y + height * 0.12,
-            x + width, y + height * 0.32, x + width, y,
-        ]
+        for fx, fy in profile:
+            px = x + width * fx
+            vertices.extend((px, y - dp(2), 0, 0))
+            vertices.extend((px, y + world_h * fy - offset, 0, 0))
+        return Mesh(vertices=vertices, indices=list(range(len(vertices) // 4)), mode="triangle_strip")
 
 
 class HabitCard(Card):
@@ -315,8 +402,12 @@ class HabitCard(Card):
             spacing=dp(1),
             size_hint_x=1,
         )
-        copy.add_widget(Label(text=habit.name, color=SNOW, font_size=sp(16), bold=True, halign="left"))
-        copy.add_widget(Label(text=f"{habit.schedule_label}  ·  {habit.streak} day streak", color=habit.accent, font_size=sp(12), halign="left"))
+        copy.add_widget(Label(text=habit.name, color=SNOW, font_size=sp(16), bold=True, halign="center"))
+        copy.add_widget(Label(text=f"{habit.schedule_label}  ·  {habit.streak} day streak", color=habit.accent, font_size=sp(12), halign="center"))
+
+        # An empty spacer the same width as the completion button on the right, so the
+        # habit text is centred in the middle of the card (and lines up with the title).
+        self.add_widget(Widget(size_hint=(None, 1), width=dp(38)))
         self.add_widget(copy)
 
         # Keep the completion button on the far right and centered vertically
@@ -403,44 +494,68 @@ class HabitMountainApp(App):
             self.refresh()
 
     def _build_header(self):
-        header = BoxLayout(size_hint_y=None, height=dp(70), spacing=dp(12))
-        title = BoxLayout(orientation="vertical")
-        title.add_widget(Label(text="H A B I T   M O U N T A I N", color=MIST, font_size=sp(11), bold=True, halign="left"))
-        title.add_widget(Label(text="Keep climbing.", color=SNOW, font_size=sp(26), bold=True, halign="left"))
-        header.add_widget(title)
-        self.coins_card = Card(orientation="horizontal", size_hint=(None, None), size=(dp(88), dp(40)), padding=(dp(10), 0), spacing=dp(5), background=INK_SOFT)
-        self.coins_card.add_widget(Label(text="◆", color=GOLD, font_size=sp(14), size_hint_x=None, width=dp(16)))
+        # FloatLayout so the title is centred on the whole screen, not just the space
+        # left over beside the coin counter.
+        header = FloatLayout(size_hint_y=None, height=dp(70))
+        header.add_widget(Label(text="H A B I T   M O U N T A I N", color=MIST, font_size=TITLE_FONT_SIZE, bold=True, size_hint=(1, 1), pos_hint={"x": 0, "y": 0}))
+        self.coins_card = Card(orientation="horizontal", size_hint=(None, None), size=(dp(88), dp(40)), padding=(dp(10), 0), spacing=dp(5), background=INK_SOFT, pos_hint={"right": 1, "center_y": 0.5})
+        self.coins_card.add_widget(CoinIcon(size_hint=(None, 1), width=dp(16)))
         self.coins_label = Label(text="0", color=SNOW, font_size=sp(15), bold=True)
         self.coins_card.add_widget(self.coins_label)
         header.add_widget(self.coins_card)
         self.root_layout.add_widget(header)
 
-    def _build_mountain(self):
-        mountain_card = Card(orientation="vertical", padding=0, spacing=0, size_hint_y=None, height=dp(284), background=INK_SOFT)
-        # FloatLayout sizes both children to the card and keeps the illustration
-        # and its labels layered over it instead of stranded at the window origin.
-        overlay = FloatLayout(size_hint=(1, 1), pos_hint={"x": 0, "y": 0})
-        self.mountain = MountainPanel(size_hint=(1, 1), pos_hint={"x": 0, "y": 0})
-        overlay.add_widget(self.mountain)
-        labels = BoxLayout(orientation="vertical", padding=(dp(18), dp(16)), size_hint=(1, 1), pos_hint={"x": 0, "y": 0})
-        labels.add_widget(Label(text="BASE CAMP", color=GOLD, font_size=sp(11), bold=True, halign="left", valign="top"))
-        labels.add_widget(Label(text="Summit trail", color=SNOW, font_size=sp(22), bold=True, halign="left", valign="top"))
-        labels.add_widget(Label(text="Level 1", color=MIST, font_size=sp(13), halign="left", valign="top"))
-        labels.add_widget(Widget())
-        overlay.add_widget(labels)
-        mountain_card.add_widget(overlay)
+    @staticmethod
+    def _left_label(text, height, **kwargs):
+        label = Label(text=text, size_hint_y=None, height=height, halign="left", valign="middle", **kwargs)
+        # Kivy only honours halign/valign once text_size is tied to the widget size.
+        label.bind(size=lambda lbl, size: setattr(lbl, "text_size", size))
+        return label
 
-        progress_row = BoxLayout(size_hint_y=None, height=dp(46), padding=(dp(18), dp(10), dp(18), dp(10)))
-        self.progress_label = Label(text="Trail progress", color=MIST, font_size=sp(12), halign="left")
+    def _build_mountain(self):
+        mountain_card = Card(orientation="vertical", padding=(dp(12), 0, dp(12), 0), spacing=0, size_hint_y=None, height=dp(284), background=MOUNTAIN_FRAME)
+
+        # Text sits in its own band above the scene so it never overlaps the art.
+        # 66 dp band = the old 12 dp top inset + 54 dp, so the scene stays where it was. The two
+        # text lines are 46 dp tall, so 10 dp above and below centres them in the dark frame.
+        labels = BoxLayout(orientation="vertical", padding=(dp(6), dp(10), dp(6), dp(10)), size_hint_y=None, height=dp(66))
+        self.zone_caption = self._left_label(ZONES[0][0], dp(16), color=GOLD, font_size=sp(11), bold=True)
+        self.zone_title = self._left_label(ZONES[0][1], dp(30), color=SNOW, font_size=sp(22), bold=True)
+        # Centre both lines in the middle of the card.
+        self.zone_caption.halign = "center"
+        self.zone_title.halign = "center"
+        labels.add_widget(self.zone_caption)
+        labels.add_widget(self.zone_title)
+        mountain_card.add_widget(labels)
+
+        self.mountain = MountainPanel()
+        # `shown` is the animated climb position, so the labels change as the climber arrives.
+        self.mountain.bind(shown=self._update_zone_labels)
+        mountain_card.add_widget(self.mountain)
+
+        progress_row = BoxLayout(size_hint_y=None, height=dp(46), padding=(dp(6), dp(10), dp(6), dp(10)))
+        self.progress_label = self._left_label("Trail progress", dp(26), color=MIST, font_size=sp(12))
         progress_row.add_widget(self.progress_label)
-        self.meters_label = Label(text="0 m climbed", color=TEAL, font_size=sp(12), bold=True, halign="right")
+        self.meters_label = Label(text="0 m climbed", color=TEAL, font_size=sp(12), bold=True, halign="right", valign="middle")
+        self.meters_label.bind(size=lambda lbl, size: setattr(lbl, "text_size", size))
         progress_row.add_widget(self.meters_label)
         mountain_card.add_widget(progress_row)
         self.root_layout.add_widget(mountain_card)
 
+    def _update_zone_labels(self, _instance, shown):
+        if shown >= PEAK_FROM:
+            zone = 2
+        elif shown <= BASE_CAMP_UNTIL:
+            zone = 0
+        else:
+            zone = 1
+        caption, title = ZONES[zone]
+        self.zone_caption.text = caption
+        self.zone_title.text = title
+
     def _build_habit_list(self):
         heading = BoxLayout(size_hint_y=None, height=dp(34))
-        heading.add_widget(Label(text="Today's climb", color=SNOW, font_size=sp(20), bold=True, halign="left"))
+        heading.add_widget(Label(text="Today's Climb", color=SNOW, font_size=sp(20), bold=True, halign="left"))
         self.complete_label = Label(text="0/0 complete", color=TEAL, font_size=sp(12), halign="right", valign="middle")
         heading.add_widget(self.complete_label)
         self.root_layout.add_widget(heading)
@@ -452,9 +567,22 @@ class HabitMountainApp(App):
         self.root_layout.add_widget(self.scroll)
 
     def _build_add_button(self):
-        add_button = RoundedButton(text="＋  Add a habit", size_hint_y=None, height=dp(52), fill=TEAL, color=INK, font_size=sp(15))
+        # Same pattern as the habit cards: a plain button with the icon and text layered on top.
+        # The overlay never takes touches, so taps still reach the button underneath.
+        container = FloatLayout(size_hint_y=None, height=dp(52))
+        add_button = RoundedButton(text="", fill=TEAL, color=INK, size_hint=(1, 1), pos_hint={"x": 0, "y": 0})
         add_button.bind(on_release=self._open_add_popup)
-        self.root_layout.add_widget(add_button)
+        container.add_widget(add_button)
+
+        icon_size, gap = dp(24), dp(8)
+        content = BoxLayout(orientation="horizontal", spacing=gap, size_hint=(None, None), size=(icon_size + gap, dp(52)), pos_hint={"center_x": 0.5, "center_y": 0.5})
+        content.add_widget(Image(source=MOUNTAIN_LOGO, size_hint=(None, 1), width=icon_size, fit_mode="contain"))
+        text = Label(text="Add Habit", color=INK, font_size=sp(15), size_hint_x=None, width=0)
+        # Size the row to the text so icon + text stay centred together.
+        text.bind(texture_size=lambda _lbl, size: (setattr(text, "width", size[0]), setattr(content, "width", icon_size + gap + size[0])))
+        content.add_widget(text)
+        container.add_widget(content)
+        self.root_layout.add_widget(container)
 
     def _open_add_popup(self, *_args):
         AddHabitPopup(on_add=self._add_habit).open()

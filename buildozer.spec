@@ -3,7 +3,7 @@ title = Habit Mountain
 package.name = habitmountain
 package.domain = org.habitmountain
 source.dir = .
-source.include_exts = py,png,jpg,kv,atlas,json
+source.include_exts = py,png,jpg,kv,atlas,json,m4a,wav
 source.exclude_dirs = .git,app,.idea,.gradle,bin,.buildozer,data
 version = 0.1
 requirements = python3,kivy==2.3.2

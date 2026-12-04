@@ -8,6 +8,7 @@ ASSETS_DIR = BASE_DIR / "assets"
 DATA_DIR = BASE_DIR / "data"
 
 MOUNTAIN_LOGO = str(ASSETS_DIR / "habit_mountain.png")
+COMPLETION_SOUND = str(ASSETS_DIR / "winsound.wav")
 HABITS_FILE = DATA_DIR / "habits.json"
 COINS_FILE = DATA_DIR / "coins.json"
 

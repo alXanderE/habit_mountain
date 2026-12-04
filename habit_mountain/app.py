@@ -4,6 +4,7 @@ from typing import Optional
 
 from kivy.app import App
 from kivy.clock import Clock
+from kivy.core.audio import SoundLoader
 from kivy.core.window import Window
 from kivy.metrics import dp, sp
 from kivy.uix.boxlayout import BoxLayout
@@ -12,7 +13,7 @@ from kivy.uix.image import Image
 from kivy.uix.label import Label
 from kivy.uix.scrollview import ScrollView
 
-from .config import BASE_CAMP_UNTIL, MOUNTAIN_LOGO, PEAK_FROM, ZONES
+from .config import BASE_CAMP_UNTIL, COMPLETION_SOUND, MOUNTAIN_LOGO, PEAK_FROM, ZONES
 from .repository import HabitRepository
 from .theme import (
     GOLD, INK, INK_SOFT, MIST, MOUNTAIN_FRAME, SNOW, TEAL, TITLE_FONT_SIZE, WINDOW_BACKGROUND,
@@ -30,6 +31,7 @@ class HabitMountainApp(App):
 
     def build(self):
         self.repository = HabitRepository()
+        self.completion_sound = SoundLoader.load(COMPLETION_SOUND)
         self.root_layout = BoxLayout(orientation="vertical", padding=(dp(20), dp(10), dp(20), dp(12)), spacing=dp(12))
         self._build_header()
         self._build_mountain()
@@ -171,6 +173,9 @@ class HabitMountainApp(App):
         # Uses the actual change in balance so repeat clicks show no new reward.
         coins_earned = self.repository.coins - previous_coins
         if coins_earned > 0:
+            if self.completion_sound is not None:
+                self.completion_sound.stop()
+                self.completion_sound.play()
             
             # Restarts the timer so the latest reward gets two full seconds.   
             self._clear_feedback_event.cancel()

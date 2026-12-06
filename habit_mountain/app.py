@@ -13,7 +13,7 @@ from kivy.uix.image import Image
 from kivy.uix.label import Label
 from kivy.uix.scrollview import ScrollView
 
-from .config import BASE_CAMP_UNTIL, COMPLETION_SOUND, MOUNTAIN_LOGO, PEAK_FROM, ZONES
+from .config import BASE_CAMP_UNTIL, COMPLETION_SOUND, MOUNTAIN_LOGO, PEAK_FROM, TRAIL_BADGE_COINS, ZONES
 from .repository import HabitRepository
 from .theme import (
     GOLD, INK, INK_SOFT, MIST, MOUNTAIN_FRAME, SNOW, TEAL, TITLE_FONT_SIZE, WINDOW_BACKGROUND,
@@ -77,15 +77,20 @@ class HabitMountainApp(App):
         return label
 
     def _build_mountain(self):
-        mountain_card = Card(orientation="vertical", padding=(dp(12), 0, dp(12), 0), spacing=0, size_hint_y=None, height=dp(284), background=MOUNTAIN_FRAME)
+        mountain_card = Card(
+            orientation="vertical", padding=(dp(12), 0), size_hint_y=None,
+            height=dp(304), background=MOUNTAIN_FRAME,
+        )
 
-        # Text sits in its own band above the scene so it never overlaps the art.
-        # 66 dp band = the old 12 dp top inset + 54 dp, so the scene stays where it was. The two
-        # text lines are 46 dp tall, so 10 dp above and below centres them in the dark frame.
-        labels = BoxLayout(orientation="vertical", padding=(dp(6), dp(10), dp(6), dp(10)), size_hint_y=None, height=dp(66))
+        # Put the badge at the upper left of the mountain card, above the centered zone caption and title.
+        labels = BoxLayout(orientation="vertical", padding=(dp(6), dp(6), dp(6), dp(8)),
+            size_hint_y=None, height=dp(82), )
+        self.trail_badge_label = self._left_label("", dp(22), color=MIST, font_size=sp(12))
+        labels.add_widget(self.trail_badge_label)
+
         self.zone_caption = self._left_label(ZONES[0][0], dp(16), color=GOLD, font_size=sp(11), bold=True)
-        self.zone_title = self._left_label(ZONES[0][1], dp(30), color=SNOW, font_size=sp(22), bold=True)
-        # Centre both lines in the middle of the card.
+        self.zone_title = self._left_label(ZONES[0][1], dp(30), color=SNOW, font_size=sp(22), )
+
         self.zone_caption.halign = "center"
         self.zone_title.halign = "center"
         labels.add_widget(self.zone_caption)
@@ -93,15 +98,25 @@ class HabitMountainApp(App):
         mountain_card.add_widget(labels)
 
         self.mountain = MountainPanel()
-        # `shown` is the animated climb position, so the labels change as the climber arrives.
         self.mountain.bind(shown=self._update_zone_labels)
         mountain_card.add_widget(self.mountain)
 
-        progress_row = BoxLayout(size_hint_y=None, height=dp(46), padding=(dp(6), dp(10), dp(6), dp(10)))
-        self.progress_label = self._left_label("Trail progress", dp(26), color=MIST, font_size=sp(12))
+        # Give the progress and meters labels equal widths so the checkpoint
+        # stays centered when "Trail progress" changes to "+10 coins".
+        row_height = dp(50)
+        side_width = dp(74)
+        progress_row = BoxLayout(size_hint_y=None, height=row_height, padding=(dp(6), 0), spacing=dp(6),)
+
+        self.progress_label = self._left_label("Trail Progress", row_height, color=MIST, font_size=sp(11),
+            size_hint_x=None, width=side_width, )
+        self.checkpoint_label = self._left_label("", row_height, color=SNOW, font_size=sp(12), max_lines=3,)
+        self.checkpoint_label.halign = "center"
+        self.meters_label = self._left_label("0 m climbed", row_height, color=TEAL, font_size=sp(11), bold=True,
+            size_hint_x=None, width=side_width, )
+        self.meters_label.halign = "right"
+
         progress_row.add_widget(self.progress_label)
-        self.meters_label = Label(text="0 m climbed", color=TEAL, font_size=sp(12), bold=True, halign="right", valign="middle")
-        self.meters_label.bind(size=lambda lbl, size: setattr(lbl, "text_size", size))
+        progress_row.add_widget(self.checkpoint_label)
         progress_row.add_widget(self.meters_label)
         mountain_card.add_widget(progress_row)
         self.root_layout.add_widget(mountain_card)
@@ -183,7 +198,7 @@ class HabitMountainApp(App):
             self._clear_feedback_event()
 
     def _clear_completion_feedback(self, _dt):
-        self.progress_label.text = "Trail progress"
+        self.progress_label.text = "Trail Progress"
 
     def refresh(self):
         if not hasattr(self, "habit_list"):
@@ -191,10 +206,33 @@ class HabitMountainApp(App):
         completed = self.repository.completed_today
         total = len(self.repository.habits)
         progress = completed / total if total else 0
-        self.coins_label.text = str(self.repository.coins)
+        coins = self.repository.coins
+
+        self.coins_label.text = str(coins)
         self.complete_label.text = f"{completed}/{total} complete"
         self.meters_label.text = f"{completed * 10} m climbed"
         self.mountain.progress = progress
+
+        # If completed_today has already reopened any expired check-ins. Uses
+        # the updated flags to find the first ready habit in display order.
+        # An empty habit list and a fully checked-in trail get different messages.
+        next_habit = next((habit for habit in self.repository.habits if not habit.completed),None, )
+        if next_habit is not None:
+            self.checkpoint_label.text = (f"Next checkpoint · {next_habit.name} ({next_habit.schedule_label})")
+        elif total:
+            self.checkpoint_label.text = "All checkpoints complete for now"
+        else:
+            self.checkpoint_label.text = "Add a habit to set your first checkpoint!"
+
+        # Derives the badge from the saved balance so it appears correctly
+        # after a restart. Shows progress toward the threshold until it is met.
+        if coins >= TRAIL_BADGE_COINS:
+            self.trail_badge_label.text = "Trail Badge Earned"
+            self.trail_badge_label.color = GOLD
+        else:
+            self.trail_badge_label.text = f"Trail Badge · {coins}/{TRAIL_BADGE_COINS} coins"
+            self.trail_badge_label.color = MIST
+
         self.habit_list.clear_widgets()
         if not self.repository.habits:
             self.habit_list.add_widget(Label(text="No Habits Yet. Tap Add Habit to Start Your Climb.", color=MIST, font_size=sp(13), size_hint_y=None, height=dp(60)))

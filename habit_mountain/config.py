@@ -11,6 +11,8 @@ MOUNTAIN_LOGO = str(ASSETS_DIR / "habit_mountain.png")
 COMPLETION_SOUND = str(ASSETS_DIR / "winsound.wav")
 HABITS_FILE = DATA_DIR / "habits.json"
 COINS_FILE = DATA_DIR / "coins.json"
+# The saved coin balance determines when the Trail Badge is earned.
+TRAIL_BADGE_COINS = 20
 
 # Labels shown at the top of the mountain card, by how high the climber is:
 # (small gold caption, big title). Zone 0 = base camp, 1 = on the trail, 2 = summit.

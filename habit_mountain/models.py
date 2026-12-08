@@ -25,6 +25,11 @@ class Habit:
             return f"Every {self.interval_days or 1} days"
         return self.cadence
 
+    # "1 daily streak", "1 weekly streak", "1 custom streak"
+    @property
+    def streak_label(self) -> str:
+        return f"{self.streak} {self.cadence.lower()} streak"
+
     # Uses one date for both the habit card and the completion button's unlock.
     @property
     def next_check_in_on(self) -> Optional[date]:

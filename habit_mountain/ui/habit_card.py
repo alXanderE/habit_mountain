@@ -34,7 +34,7 @@ class HabitCard(Card):
             size_hint_x=1,
         )
         copy.add_widget(Label(text=habit.name, color=SNOW, font_size=sp(16), bold=True, halign="center"))
-        copy.add_widget(Label(text=f"{habit.schedule_label}  ·  {habit.streak} day streak", color=habit.accent, font_size=sp(12), halign="center"))
+        copy.add_widget(Label(text=f"{habit.schedule_label}  ·  {habit.streak_label}", color=habit.accent, font_size=sp(12), halign="center"))
         
         # Shows whether the habit is ready or when its next check-in opens.
         next_check_in = habit.next_check_in_on
